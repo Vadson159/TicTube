@@ -1,66 +1,73 @@
 package com.tictube
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.wear.compose.material.MaterialTheme
-import androidx.wear.compose.navigation.SwipeDismissableNavHost
-import androidx.wear.compose.navigation.composable
-import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
+
+data class ChannelDeepLink(val url: String, val name: String, val nonce: Long = System.currentTimeMillis())
 
 class MainActivity : ComponentActivity() {
-    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
-    private var connectivityManager: ConnectivityManager? = null
+
+    companion object {
+        const val EXTRA_OPEN_CHANNEL_URL = "extra_open_channel_url"
+        const val EXTRA_OPEN_CHANNEL_NAME = "extra_open_channel_name"
+
+        fun createOpenChannelIntent(ctx: Context, channelUrl: String, channelName: String): Intent =
+            Intent(ctx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_OPEN_CHANNEL_URL, channelUrl)
+                putExtra(EXTRA_OPEN_CHANNEL_NAME, channelName)
+            }
+    }
+
+    private var pendingChannelLink by mutableStateOf<ChannelDeepLink?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val wifiManager = getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
-        wifiLock = wifiManager.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TicTube:MainWifiLock")
-        
-        connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val request = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-            
-        networkCallback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                // Wi-Fi radio is requested and active
-            }
+        if (savedInstanceState == null) {
+            extractChannelLink(intent)
         }
-        connectivityManager?.requestNetwork(request, networkCallback!!)
-
-        setContent { TicTubeWearApp() }
+        setContent {
+            TicTubeWearApp(
+                channelDeepLink = pendingChannelLink,
+                onDeepLinkConsumed = { pendingChannelLink = null }
+            )
+        }
     }
 
-    override fun onResume() {
-        super.onResume()
-        wifiLock?.acquire()
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractChannelLink(intent)
     }
 
-    override fun onPause() {
-        super.onPause()
-        wifiLock?.takeIf { it.isHeld }?.release()
-    }
-
-    override fun onDestroy() {
-        networkCallback?.let { connectivityManager?.unregisterNetworkCallback(it) }
-        super.onDestroy()
+    private fun extractChannelLink(intent: Intent?) {
+        val url = intent?.getStringExtra(EXTRA_OPEN_CHANNEL_URL).orEmpty()
+        if (url.isNotBlank()) {
+            val name = intent?.getStringExtra(EXTRA_OPEN_CHANNEL_NAME).orEmpty().ifBlank { "Channel" }
+            pendingChannelLink = ChannelDeepLink(url, name)
+            intent?.removeExtra(EXTRA_OPEN_CHANNEL_URL)
+            intent?.removeExtra(EXTRA_OPEN_CHANNEL_NAME)
+        }
     }
 }
 
-@androidx.compose.runtime.Composable
-fun TicTubeWearApp() {
-    val navController = rememberSwipeDismissableNavController()
+@Composable
+fun TicTubeWearApp(
+    channelDeepLink: ChannelDeepLink? = null,
+    onDeepLinkConsumed: () -> Unit = {}
+) {
     MaterialTheme {
-        SwipeDismissableNavHost(navController = navController, startDestination = "main") {
-            composable("main") { MainScreen() }
-        }
+        MainScreen(
+            channelDeepLink = channelDeepLink,
+            onDeepLinkConsumed = onDeepLinkConsumed
+        )
     }
 }

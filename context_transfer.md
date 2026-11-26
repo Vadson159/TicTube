@@ -1,41 +1,46 @@
-# Перенос контекста: Проект TicTube (Wear OS YouTube Client)
+# Перенос контекста: Проект TicTube 2.1 (Wear OS YouTube Client)
 
 ## 1. Стек и Архитектура
-* **Платформа:** Android (Wear OS)
-* **Язык:** Kotlin
-* **UI:** Jetpack Compose for Wear OS (`ScalingLazyColumn`, `Chip`, `CompactChip` и т.д.)
-* **Плеер:** Media3 (ExoPlayer)
-* **Аутентификация:** Google Sign-In API (`com.google.android.gms.auth.api.signin`)
-* **Парсинг/API:** NewPipe Extractor (`ServiceList.YouTube.getSearchExtractor`, `getChannelExtractor`), Google API (для подписок).
-* **Архитектурный паттерн:** MVVM-подобный (`MainViewModel`, `StateFlow` для UI стейтов: `UiState.Loading`, `UiState.Videos`, `UiState.Channels` и т.д.). Управление навигацией через `_mode: MutableStateFlow<ScreenMode>`.
+* **Платформа:** Android (Wear OS, `minSdk = 30`, `targetSdk = 34`, JVM Target 17, `versionCode = 3`, `versionName = "2.1"`)
+* **Язык:** Kotlin + Coroutines (`StateFlow`, `supervisorScope`, `Mutex`, строгое прокидывание `CancellationException`)
+* **UI и Модульная структура (`com.tictube`):**
+  * `MainActivity.kt` — единый Compose root без избыточного `SwipeDismissableNavHost` (удалена зависимость `compose-navigation`), с `savedInstanceState == null` защитой диплинков канала
+  * `MainViewModel.kt` — навигация, `NavBackSnapshot` (с сохранением `lastPlaylistUrl`, `searchFilter`, позиции скролла), `SearchFilter` (`All`/`Videos`/`Channels`/`Playlists`), пагинация и `interleaveLists`
+  * `UiComponents.kt` — общие цвета (`BrandRed`, `SurfaceCard`, `SurfaceElevated`), `VideoCard`, `ChannelCard`, `QuickNavButton`, `NowPlayingCard`, `fmtSpeed`
+  * `MainScreen.kt` — главный экран с выделенными секциями (`topicsSection`, `searchSection`, `settingsSection`, `channelHeaderSection`, `libraryActionsSection`)
+  * `PlayerActivity.kt` — Activity плеера и intent-билдеры (включая `ACTION_VIEW` deep-links)
+  * `PlayerScreen.kt` — `PlayerScreen`, `PlayerPage`, `PlayerSeekBar` (`rememberUpdatedState` + zero-width guard), `AudioArtworkStage`, `SmallControlPill` (часы в оверлее, кликабельная текущая глава с прямым переходом к секции глав, 1-tap Live Audio-Only, восстановление загрузки комментариев при отмене `LaunchedEffect` и безопасные отступы для круглых часов)
+  * `PlayerInfoPage.kt` — `InfoPage` с авто-сбросом скролла при смене трека, прямым одноразовым переходом к главам (`computeChaptersHeaderIndex`) и компактными `formatTimerBadge`-переключателями Repeat/Sleep
+* **Плеер и Фоновый Сервис:** Media3 (`ExoPlayer` + `MergingMediaSource(adjustPeriodTimeOffsets=true, clipDurations=true)` + `HlsMediaSource` + `MediaSessionService` + `QueueForwardingPlayer` с перехватом `onAvailableCommandsChanged` и авто-уведомлением `MediaSession` о Next/Prev и Up Next, мгновенным loading-снапшотом при холодном старте, полным сбросом метаданных канала между треками, защитой `seekTo(0)` на Live, выносом `DownloadManager.findBySourceUrl` и JSON-записей `HistoryManager` на `Dispatchers.IO`, zero-rebuffer переключением Live HLS и безопасным reload для non-HLS Live Audio, индикатором загрузки при `reloadStreamOnError`)
+* **Экстрактор и Кэш потоков:** `StreamResolver` поверх NewPipeExtractor (`v0.26.3`) с `LruCache` (24 записи, TTL 25 мин, short-circuit в `prefetch`), пулом из 32 полосатых `Mutex`, маппингом `ChannelInfoItem` (`ItemType.CHANNEL`), защитой `downloadUrl` / `LIVE`-лейблов для non-HLS эфиров, фильтрацией пустых URL у `StreamInfoItem`, единым форматированием HTML/PlainText (`formatDescriptionText`) без лишних null-проверок, нормализацией Shorts и `vi_webp` миниатюр (с сохранением подписанных `*_custom_*` миниатюр)
+* **Аутентификация и API:** Google Sign-In API + `YouTubeApi` (GZIP с гарантированным закрытием сырого потока, кэш токенов/подписок, конвертация `UC...` -> `UU...` с регистросохраняющим `extractYouTubeChannelId`, сортировка по `publishedAt` в ленте подписок, `supervisorScope`) и `DownloaderImpl` (ветвление по `responseCode` без проглатывания mid-stream `IOException` на HTTP 200)
+* **Хранилища данных (`SharedPreferences` JSON + авто-миграция со старого `StringSet`):**
+  * `SubscriptionManager` — подписки с `Locale.ROOT`-нормализацией URL и сохранением `avatarUrl`
+  * `FavoritesManager` — закладки «Сохранённые / Смотреть позже» (с авто-восстановлением пустых `thumbnailUrl`)
+  * `HistoryManager` — история просмотров с флагом `completed`, прогрессом, авто-восстановлением `thumbnailUrl` и позициями оффлайн-файлов
+  * `DownloadManager` — оффлайн-загрузки (`.mp4` / `.m4a`) с атомарным `ActiveJobRegistry` (защита от гонки `register`/`cancel` и рассинхронизации ключей при 403-рефреше `.mp4 -> .m4a`), атомарным `renameTo` и точной очисткой по `touchedDestFile`, проверкой запаса свободного места даже для chunked-ответов, фоновым удалением `.part` в `cancelDownload`, выносом уведомлений/IO из-под `synchronized(lock)` и отчётом о свободном месте на часах
+  * `SettingsManager` — реактивные `StateFlow` качества (`Audio Only`, `360p`–`1080p`), `Autoplay Up Next`, `Repeat One`, скорости по умолчанию, аккаунта и истории поиска
+* **Оптимизация APK и ресурсов:** Удалён дубль `ic_launcher_round.png` (`[IconDuplicates]` = 0), `ic_launcher.png` пережат с `800x800` (2×640 KB) до чёткого `192x192` (~41 KB, экономия >1.2 MB), удалён неиспользуемый `compose-navigation`, в `proguard-rules.pro` добавлено правило сохранения конструктора `AndroidViewModel`
+* **Unit-тесты (`app/src/test/java/com/tictube/`, 52 теста):** `FormatUtilsTest` (14), `StreamResolverSelectionTest` (14), `ModelsAndManagersTest` (24)
 
-## 2. Что уже сделано (Текущий статус)
-* **Аватарки каналов в подписках:** Изменена логика слияния в `MainScreen.kt` `mergeSubscriptions` -> `(remote + local).distinctBy`. Теперь приоритет отдается данным из API, чтобы `avatarUrl` не затирался локальным кэшем. Удалена надпись "Tap to view".
-* **Раздел "История":** Полностью переведен на использование компонента `VideoCard` (как в главном фиде). Добавлено отображение тайминга `Resume: [время остановки]`.
-* **Лента Shorts:** В `MainScreen.kt` добавлена фильтрация (`isShortVideo()`), чтобы длинные видео не проникали в раздел Shorts.
-* **Управление плеером (`PlayerScreen.kt`):** 
-  * Заменен самописный `awaitEachGesture` на Jetpack Compose `detectTapGestures` и `transformable`.
-  * **Одиночный тап:** корректно вызывает/скрывает UI (Play/Pause, Like и тд).
-  * **Двойной тап:** по левой/правой трети экрана отматывает на 10 сек назад/вперед. По центру — сбрасывает кастомный зум и переключает `resizeMode` плеера.
-  * **Zoom (Pinch-to-zoom):** Реализовано плавное масштабирование (стягивание/растягивание пальцев) и панорамирование увеличенного видео через `Modifier.transformable` и `graphicsLayer(scaleX, scaleY, translationX, translationY)`.
-* **Удаление лишнего:** Полностью удален функционал импорта подписок через CSV (`CsvImporter.kt`), кнопка и запрос `READ_EXTERNAL_STORAGE` выпилены из `MainScreen.kt`.
+## 2. Ключевые улучшения (v2.0 -> v2.1)
+1. **Исправленные критические баги, потоки и надёжность:**
+   * **Исправлен краш ExoPlayer с фонового потока при удалении активного оффлайн-файла:** `PlaybackService.onLocalFileDeleted` и `stopAndClear` диспетчеризуются на `serviceScope` (`Dispatchers.Main.immediate`, со сбросом снапшота даже до старта сервиса) без перезаписи удалённой позиции; `DownloadManager.deleteBySource` вынесен из-под `synchronized(lock)` и чистит `.part`.
+   * **Исправлен перехват команд MediaSession (`QueueForwardingPlayer`), сброс метаданных канала и холодный старт:** Media3 `ForwardingPlayer` перехватывает `onAvailableCommandsChanged` и уведомляет `MediaSession` о Next/Prev/Up Next при изменении очереди и `relatedVideos`; `loadingSnapshotForTrack` очищает `uploaderUrl`/`uploaderAvatarUrl`/`subscriberCount` при смене трека и устраняет вспышку «Nothing playing» при холодном старте; `playPrevious*` не сбрасывает Live-эфир в начало DVR.
+   * **Исправлены загрузки, сеть и Live без HLS:** `DownloadManager.ActiveJobRegistry` атомарно перевязывает `Job` при 403-рефреше `.mp4 -> .m4a`, `renameTo` выполняется без предварительного `file.delete()`, проверяется запас места при неизвестном `contentLength`; `DownloaderImpl` не глотает mid-stream `IOException` при HTTP 200; non-HLS Live-потоки не выдают `downloadUrl` и корректно перезагружают видео при переключении из Audio-Only.
+   * **Устранены Main-thread I/O и гонки потоков:** проверки `DownloadManager.findBySourceUrl` и периодическая запись `HistoryManager` выполняются на `Dispatchers.IO` (с синхронным сохранением в `onDestroy` / `onTaskRemoved`), `handleTrackEnded` не дублирует запись позиции (`persistPrevious = false`), `MainViewModel.showDownloads`/`deleteDownload` обновляют `_ui` строго на Main, `loadTagPageThreadSafe` проверяет `ensureActive()` после сетевых вызовов, `extractYouTubeChannelId` корректно извлекает `UC...` с `/videos` и `?si=`.
+   * **Смена качества, авто-восстановление и таймер сна:** `computeQualityReloadParams` сохраняет позицию при смене качества во время загрузки и при `reloadStreamOnError` (с отображением спиннера вместо зависшего кадра); смена качества на активном Live HLS потоке переключает видеодорожку без ребуферизации; `setSleepTimerMinutes` сразу обновляет снапшот (с откатом при ошибке старта сервиса).
+   * **Навигация, Пагинация, BackStack, Retry и структурированная отмена:** добавлен `lastPlaylistUrl` в `NavBackSnapshot` и `retry()`, добавлен `pushStack` в `showSubscriptionsFeed` / `search`, очищаются устаревшие `currentExtractor`/`nextPageUrl` и обновляется `selectedTab` при смене вкладки канала, при пагинации `Mixed Feed` пропущены повторные запросы подписок и исчерпанные теги, результаты первой страницы поиска дедуплицированы, `MainActivity.onCreate` защищён `if (savedInstanceState == null)`, `CancellationException` пробрасывается везде.
+   * **UX плеера, комментарии и жесты:** исправлено вечное зависание спиннера комментариев (при свайпе, смене качества или ошибке загрузки видео), свайп Shorts больше не прерывается при обновлении `zoomScale` или фоновой подгрузке очереди (`pointerInput(isShorts, isZoomedNow)` + `rememberUpdatedState`), клик по текущей главе скроллит `InfoPage` прямо к секции глав (`computeChaptersHeaderIndex` + `computeQueueWindow` с безопасным clamping и сбросом флага при прерывании), `NowPlayingCard` показывает индикатор загрузки, `PlayerSeekBar` использует `rememberUpdatedState` и защиту от `size.width <= 0`.
+2. **Новые функции и удобства (v2.1):**
+   * **Поиск каналов (`ItemType.CHANNEL`) + фильтры поиска (`All` | `Videos` | `Channels` | `Playlists`)** с отдельной карточкой `ChannelCard` (аватар, подписчики, 1-tap вход и быстрая подписка).
+   * **1-tap переключатель Live Audio-Only / Video** прямо в контролах плеера для прямых эфиров без ребуферизации HLS.
+   * **Play All / Shuffle** на экранах `Saved` и `Offline`, 2-tap `Clear Saved` и отображение занятого + свободного места на часах.
+   * **Скорость воспроизведения (`Playback Speed`) в Настройках**, синхронизированная с `PlaybackService.cycleSpeed` и сохраняющаяся после просмотра Live-стримов.
+   * **Текущее время часов** в верхней строке контролов плеера и **кликабельная текущая глава** над скраббером для быстрого перехода к `InfoPage`.
+   * **Таймер сна (`Sleep Timer`)**, **Repeat One (`🔂`)**, **Autoplay Up Next**, **Queue Viewer**, **Latest from Subs**, **Deep-links (`ACTION_VIEW`)**, тактильная отдача и очистка кэша.
 
-## 3. Критические технические нюансы и "Подводные камни"
-* **Google Auth (Ошибка 12500):** Для Wear OS требуется строгая регистрация *Android Client ID* в Google Cloud Console. Должны совпадать SHA-1 ключ подписи и Package Name (`com.tictube`). Клиент типа Web/Desktop для Android приложения использовать нельзя.
-* **Wear OS Media3 Notifications:** Отказ от кастомного `MediaNotification.Provider` в `PlaybackService.kt`. Wear OS лучше работает со стандартным провайдером Media3. Иконка проигрывания (Ongoing Activity) появляется *только* когда приложение свернуто (смахнуто).
-* **Конфликты жестов (`PlayerScreen.kt`):** `detectTapGestures` и `transformable` работают на одном экране. `transformable` отвечает только за двухпальцевый жест (Pinch), а одинарные/двойные тапы обрабатываются через `detectTapGestures`. Важно не вешать `transformable` на элементы управления (UI), а только на контейнер с `AndroidView` (ExoPlayer).
-* **Стейт подписок:** Локальное хранилище (`SharedPreferences` в `SubscriptionManager.kt`) хранит только URL и Имя. Аватарки подтягиваются исключительно из API. При нарушении порядка `remote + local` в `mergeSubscriptions` аватарки сбрасываются.
-
-## 4. Точка остановки
-Приложение находится в стабильном собираемом состоянии. 
-Последнее действие: Удаление мертвого кода (`CsvImporter.kt` и неиспользуемые переменные `subMgr`, `scope` в `MainScreen.kt`). 
-Баги с жестами, утечкой "бесконечного фида" в другие разделы и отображением UI истории/подписок — **закрыты**. 
-Ожидается следующая глобальная задача от пользователя (по добавлению новых фич или правке UI).
-
-## 5. Готовый стартовый промпт для нового чата
-
-```text
-Привет! Мы продолжаем разработку приложения TicTube (YouTube клиент для Wear OS на Jetpack Compose). Я прикрепил файл `context_transfer.md`, в котором подробно описаны наш текущий стек, архитектура, нюансы работы с жестами, Media3 и Google API, а также все последние изменения.
-
-Прочитай `context_transfer.md`. Как только ознакомишься, подтверди готовность и давай приступим к следующей задаче: [ОПИШИ СВОЮ НОВУЮ ЗАДАЧУ ЗДЕСЬ].
-```
+## 3. Важные технические нюансы
+* **Google Auth (Ошибка 12500):** Требуется регистрация *Android Client ID* в Google Cloud Console с пакетом `com.tictube` и актуальным SHA-1 ключом подписи.
+* **Media3 Notifications:** Не добавлять кастомный `MediaNotification.Provider` и не вызывать вручную `startForeground(1001, ...)` — `MediaSessionService` сам управляет стилем уведомления и Ongoing Activity на основе `MediaMetadata`.
+* **Жесты в `PlayerScreen.kt`:** `Modifier.transformable` применяется строго к внутреннему `Box` вокруг `PlayerView` с `canPan = { zoomScale > 1.02f }`.
